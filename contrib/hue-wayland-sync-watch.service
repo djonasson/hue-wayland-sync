@@ -1,0 +1,13 @@
+[Unit]
+Description=hue-wayland-sync: start the sync by itself while a video plays full-screen
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+# adjust to where the repository lives
+ExecStart=/usr/bin/python3 %h/projects/hue-wayland-sync/sync.py watch
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=graphical-session.target

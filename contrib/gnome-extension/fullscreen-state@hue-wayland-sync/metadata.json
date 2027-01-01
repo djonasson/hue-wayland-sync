@@ -1,0 +1,6 @@
+{
+  "uuid": "fullscreen-state@hue-wayland-sync",
+  "name": "Full-screen state for hue-wayland-sync",
+  "description": "Publishes on the session bus which application has the focused full-screen window, and nothing else, so that hue-wayland-sync can start by itself during full-screen video.",
+  "shell-version": ["50"]
+}

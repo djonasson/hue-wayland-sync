@@ -1,8 +1,8 @@
-import hashlib, json, os, struct, sys
+import hashlib, json, os, struct, subprocess, sys
 import numpy as np
 import pytest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-import capture, hue_stream, sync
+import capture, hue_stream, sync, watch
 from hue_stream import Bridge, message
 from sync import ended_by_takeover
 from zones import channel_points, zone_labels, zone_means, Shaper
@@ -160,3 +160,117 @@ def test_stream_setup_failure_frees_everything(monkeypatch):
     monkeypatch.setattr(hue_stream.Stream, 'close', lambda self: closed.append(1))
     with pytest.raises(OSError): hue_stream.Stream('name.invalid', b'id', b'k', 'a')   # a name that does not resolve
     assert closed == [1]
+
+
+class FakeService:
+    """Stands in for systemd and the bridge: everything Auto asks and does."""
+    def __init__(self, lit=True): self.active = False; self.run = 0; self.lit = lit; self.stops = 0; self.log = []; self.start_fails = False; self.dies = False
+    def running(self): return self.active
+    def invocation(self): return f'run{self.run}' if self.active else ''
+    def strip_on(self):
+        if isinstance(self.lit, Exception): raise self.lit
+        return self.lit
+    def start(self):
+        if self.start_fails: raise subprocess.CalledProcessError(5, 'systemctl')
+        self.run += 1; self.active = not self.dies
+    def stop(self): self.active = False; self.stops += 1
+
+
+def auto(svc, ignore=()):
+    return watch.Auto(ignore, svc.running, svc.invocation, svc.strip_on, svc.start, svc.stop, svc.log.append)
+
+
+def playing(a, app='chrome.desktop'): a.update(app=app); a.update(inhibited=True)
+
+
+def test_auto_starts_only_when_full_screen_inhibited_and_lit():
+    svc = FakeService(); a = auto(svc)
+    a.update(app='chrome.desktop'); assert not svc.active      # full-screen, nothing playing
+    a.update(inhibited=True); assert svc.active
+    svc = FakeService(); a = auto(svc)
+    a.update(inhibited=True); assert not svc.active            # playing in a window
+    svc = FakeService(lit=False); playing(auto(svc)); assert not svc.active   # strip off stays off
+
+
+def test_auto_stops_at_once_what_it_started():
+    svc = FakeService(); a = auto(svc); playing(a)
+    a.update(inhibited=False); assert not svc.active and svc.stops == 1
+    playing(a); a.update(app=''); assert not svc.active and svc.stops == 2   # leaving full-screen while playing
+
+
+def test_auto_never_stops_a_sync_started_by_hand():
+    svc = FakeService(); a = auto(svc)
+    svc.start(); playing(a); assert svc.run == 1               # already running: not started again
+    a.update(inhibited=False); assert svc.active and svc.stops == 0
+    svc = FakeService(); a = auto(svc); playing(a)
+    svc.active = False; svc.start()                            # stopped and started again by hand during the video
+    a.update(inhibited=False); assert svc.active and svc.stops == 0
+
+
+def test_a_manual_stop_holds_until_full_screen_ends():
+    svc = FakeService(); a = auto(svc); playing(a)
+    svc.active = False                                         # the shortcut
+    a.update(inhibited=False); a.update(inhibited=True); assert not svc.active   # pause and play: stays off
+    a.update(app=''); a.update(app='chrome.desktop'); assert svc.active          # left full-screen and came back
+
+
+def test_auto_holds_after_a_sync_that_died_at_once():
+    svc = FakeService(); svc.dies = True; a = auto(svc); playing(a)
+    a.update(inhibited=False); assert svc.stops == 0
+    svc.dies = False; a.update(inhibited=True); assert not svc.active
+
+
+def test_auto_ignores_listed_applications():
+    svc = FakeService(); playing(auto(svc, ignore=['game.desktop']), app='game.desktop'); assert not svc.active
+
+
+def test_auto_survives_a_bridge_error_and_tries_again():
+    svc = FakeService(lit=ConnectionError('bridge unreachable')); a = auto(svc); playing(a)
+    assert not svc.active and any('bridge unreachable' in line for line in svc.log)
+    svc.lit = True; a.update(inhibited=False); a.update(inhibited=True); assert svc.active
+
+
+def test_auto_survives_a_failing_start():
+    svc = FakeService(); svc.start_fails = True; a = auto(svc); playing(a)
+    assert not svc.active and svc.log
+    svc.start_fails = False; a.update(inhibited=False); a.update(inhibited=True); assert svc.active
+
+
+def test_strip_counts_as_on_if_any_light_is_on():
+    class B:
+        def __init__(self, *on): self.on = on
+        def area(self, name): return {'name': name}
+        def light_states(self, area): return {i: {'on': {'on': o}} for i, o in enumerate(self.on)}
+    assert watch.strip_on(None, B(False, True)) and not watch.strip_on(None, B(False, False)) and not watch.strip_on(None, B())
+
+
+def test_no_extension_reads_as_nothing_full_screen():
+    class Proxy:
+        def __init__(self, owner, value): self.owner, self.value = owner, value
+        def get_name_owner(self): return self.owner
+        def get_cached_property(self, name): return self.value
+    class Value:
+        def unpack(self): return 'chrome.desktop'
+    assert watch.fullscreen_app(Proxy(':1.5', Value())) == 'chrome.desktop'
+    assert watch.fullscreen_app(Proxy(None, Value())) == ''      # extension gone, stale cache
+    assert watch.fullscreen_app(Proxy(':1.5', None)) == ''       # present, property not loaded yet
+
+
+def test_auto_ignore_must_be_a_list_of_strings(tmp_path, monkeypatch):
+    f = tmp_path / 'settings.json'; monkeypatch.setattr(sync, 'CONFIG_FILE', str(f))
+    f.write_text('{"auto_ignore": ["game.desktop"]}'); assert sync.settings()['auto_ignore'] == ['game.desktop']
+    f.write_text('{"auto_ignore": "game.desktop"}')
+    with pytest.raises(SystemExit, match='auto_ignore'): sync.settings()
+    f.write_text('{}'); assert sync.settings()['auto_ignore'] == []
+
+
+def test_leaving_full_screen_after_a_manual_stop_frees_the_next_video():
+    svc = FakeService(); a = auto(svc); playing(a)
+    svc.active = False                                         # the shortcut, then straight out of full-screen while still playing
+    a.update(app=''); a.update(app='chrome.desktop'); assert svc.active
+
+
+def test_a_failing_systemctl_says_what_to_do(monkeypatch):
+    def fail(*a, **k): raise subprocess.CalledProcessError(5, 'systemctl')
+    monkeypatch.setattr(subprocess, 'run', fail)
+    with pytest.raises(FileNotFoundError, match='Setup'): watch.systemctl('start', 'hue-wayland-sync.service')

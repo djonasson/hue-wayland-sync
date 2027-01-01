@@ -2,6 +2,8 @@
 """hue-wayland-sync: the Hue strip behind the monitor follows the left, top and right edges of the screen.
 
   sync.py start | stop | toggle    switch the background service on or off (this is what the keyboard shortcut calls)
+  sync.py auto on | off            switch on or off starting the sync by itself while a video plays full-screen and the strip is already on
+  sync.py watch      what the automatic mode runs in the background: watches for full-screen video and starts and stops the service
   sync.py run        capture and stream in the foreground until stopped (Ctrl-C); the strip then returns to what it showed before
   sync.py walk [s]   light one zone at a time, bottom-left round to bottom-right, to see the zones (no screen capture)
   sync.py status     whether the service runs, and what the bridge reports for the area
@@ -12,6 +14,7 @@ import json, os, signal, socket, subprocess, sys, threading, time
 import numpy as np
 from hue_stream import Bridge, CONFIG_DIR, CREDENTIALS, pair, presented
 from zones import channel_points, zone_labels, zone_means, Shaper
+from watch import EXTENSION_UUID, watch
 
 CONFIG_FILE = os.path.join(CONFIG_DIR, 'settings.json')
 DEFAULTS = {'area': None,          # entertainment area name; null = the first one
@@ -19,8 +22,10 @@ DEFAULTS = {'area': None,          # entertainment area name; null = the first o
             'smoothing': 0.35,     # 0 = follow instantly, 0.9 = very slow
             'saturation': 1.3,     # 1 = as on screen
             'edge_depth': 0.15,    # how far into the screen each zone looks, as a fraction of the screen height, the same on all three sides
-            'fps': 30}
+            'fps': 30,
+            'auto_ignore': []}   # applications that never start the sync by themselves, by the name the watcher's log shows
 SERVICE = 'hue-wayland-sync.service'
+WATCH_SERVICE = 'hue-wayland-sync-watch.service'   # the automatic mode; enabled = on
 WIDTH, HEIGHT = 160, 90    # size of the picture the zones are averaged from
 FLOWING_SECONDS = 2.0      # packets sent this recently count as "the stream was alive"
 GAP_MEMORY_SECONDS = 20    # a pause in our packets this recently explains an ended stream (the bridge drops it after about ten silent seconds)
@@ -34,6 +39,8 @@ def settings():
     if os.path.exists(CONFIG_FILE):
         with open(CONFIG_FILE) as f: s.update(json.load(f))
     if not 1 <= s['fps'] <= 60: sys.exit(f'{CONFIG_FILE}: fps must be between 1 and 60')
+    if not (isinstance(s['auto_ignore'], list) and all(isinstance(a, str) for a in s['auto_ignore'])):
+        sys.exit(f'{CONFIG_FILE}: auto_ignore must be a list of application names, for example ["steam_app_1234.desktop"]')
     return s
 
 
@@ -195,9 +202,27 @@ def service(action):
     print('sync', 'on' if action == 'start' else 'off')
 
 
+def automatic():
+    return subprocess.run(['systemctl', '--user', 'is-enabled', '--quiet', WATCH_SERVICE]).returncode == 0
+
+
+def extension_enabled():
+    try: return EXTENSION_UUID in subprocess.run(['gnome-extensions', 'list', '--enabled'], capture_output=True, text=True).stdout.split()
+    except OSError: return False
+
+
+def auto(action):
+    try: subprocess.run(['systemctl', '--user', 'enable' if action == 'on' else 'disable', '--now', WATCH_SERVICE], check=True)
+    except subprocess.CalledProcessError:
+        raise FileNotFoundError(f'could not switch the automatic mode {action}: copy contrib/{WATCH_SERVICE} to ~/.config/systemd/user/ and run "systemctl --user daemon-reload" first (README, Setup step 5)')
+    print('automatic sync', action)
+    if action == 'on' and not extension_enabled():
+        print(f'The Shell extension {EXTENSION_UUID} is not enabled, so nothing will be seen as full-screen yet. Install it as the README says (Setup step 5), log out and in, and run: gnome-extensions enable {EXTENSION_UUID}')
+
+
 def status(cfg):
     a = Bridge().area(cfg['area'])
-    print(f"service {'running' if service_active() else 'stopped'}; area {a['metadata']['name']!r}: {len(a['channels'])} channels, streaming {a['status']}")
+    print(f"service {'running' if service_active() else 'stopped'}; automatic {'on' if automatic() else 'off'}; area {a['metadata']['name']!r}: {len(a['channels'])} channels, streaming {a['status']}")
 
 
 BRIDGE_ID_HINT = 'On a genuine bridge the subject\'s CN is the bridge ID: the serial number printed under the bridge, in lower case, with "fffe" inserted in the middle.'
@@ -247,6 +272,10 @@ def main(argv):
         elif cmd == 'pair' and args: cmd_pair(args[0])
         elif cmd == 'trust': cmd_trust()
         elif cmd == 'run': run(settings())
+        elif cmd == 'watch': watch(settings(), SERVICE, service_active)
+        elif cmd == 'auto':
+            if args not in (['on'], ['off']): sys.exit('usage: auto on | off')
+            auto(args[0])
         elif cmd == 'status': status(settings())
         elif cmd == 'walk':
             try: seconds = float(args[0]) if args else 1.5
