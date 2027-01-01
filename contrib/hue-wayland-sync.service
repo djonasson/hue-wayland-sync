@@ -1,0 +1,10 @@
+[Unit]
+Description=hue-wayland-sync: the Hue strip behind the monitor follows the screen
+After=graphical-session.target
+PartOf=graphical-session.target
+
+[Service]
+# adjust to where the repository lives
+ExecStart=/usr/bin/python3 %h/projects/hue-wayland-sync/sync.py run
+Restart=no
+TimeoutStopSec=5
