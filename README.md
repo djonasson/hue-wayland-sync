@@ -32,7 +32,7 @@ Needs Python 3 with numpy and PyGObject, GStreamer with the PipeWire and OpenGL 
 
 ## Facts
 
-- The strip this was built for (gradient lightstrip for PC, 24-27 inch) has 9 zones, fixed (confirmed by eye): 2 left, top-left corner, 3 top, top-right corner, 2 right. One colour per zone per update, 30 updates a second.
+- The strip this was built for (gradient lightstrip for PC, the 32-34 inch model, on a 32-inch monitor) has 9 zones, fixed (confirmed by eye): 2 left, top-left corner, 3 top, top-right corner, 2 right. One colour per zone per update, 30 updates a second.
 - Entertainment area: the first one on the bridge, or the one named by `area` in the settings file. Create it in the Hue app (type "monitor") before first use.
 - The bridge's certificate is pinned. Pairing shows the certificate first and asks you to compare its bridge ID with the label on the device; the fingerprint is stored with the key, and the program refuses to send the key to anything presenting a different certificate, or when no fingerprint is stored. `trust` reports whether the presented certificate is the pinned one; replacing a pin needs a typed phrase and shows both fingerprints. Limit: the certificate is not validated against Signify's root certificate authority, so at pairing time the identity shown is the device's own claim. Pair on a network you trust. After pairing, the pin protects every later connection.
 - Bridge key and streaming secret: `~/.config/hue-wayland-sync/credentials.json` (mode 600), never part of this repository. See Setup.

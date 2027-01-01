@@ -118,8 +118,11 @@ if __name__ == '__main__':
                   'The safe course after replacing a bridge is "pair", which issues a new key. To pin this certificate anyway, type: replace the pin')
             ok = input('> ').strip() == 'replace the pin'
         else:
-            print('Compare the subject\'s CN with the bridge ID (the serial number under the bridge, lower case, with "fffe" inserted in the middle).')
-            ok = input('Pin this certificate? Type yes: ').strip() == 'yes'
+            print('\nWARNING: no certificate is pinned, and this one is NOT verified against the manufacturer\'s certificate authority.\n'
+                  'On a genuine bridge the subject\'s CN is the bridge ID (the serial number under the bridge, lower case, with "fffe" inserted in the middle),\n'
+                  'but a matching CN alone proves little, and pinning will send your stored key to this device from then on.\n'
+                  'The safe course is "pair", which issues a new key. To pin this certificate anyway, type: pin unverified')
+            ok = input('> ').strip() == 'pin unverified'
         if not ok: sys.exit('not pinned')
         b.trust(fp); print('pinned'); sys.exit(0)
     if cmd not in ('run', 'walk', 'status'): sys.exit(__doc__)
