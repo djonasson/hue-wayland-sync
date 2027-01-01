@@ -42,7 +42,10 @@ Needs Python 3 with numpy and PyGObject, GStreamer with the PipeWire and OpenGL 
 
 - If the graphics driver was updated and the PC not restarted, the capture cannot start; the log says "screen capture failed".
 - After a stream ends the bridge leaves the strip on its last streamed colours; the program restores the earlier state itself.
-- Tests: `python3 -m pytest tests`. They cover the packet layout, the zone mapping and the shaping; capture and streaming are only proven by running.
+- If the stream ends because the program itself went silent (the PC slept, the network dropped), the earlier state is restored; only a take-over while it was streaming leaves the strip as it is.
+- If the screen capture fails, is refused, is ended from the desktop's screen-sharing indicator, or delivers no picture within ten seconds, the program stops and restores the strip; the log says why.
+- Not handled: another entertainment application starting to stream to the same area while this one runs is not noticed (the bridge still reports the area as active).
+- Tests: `python3 -m pytest tests`. They cover the packet layout, the zone mapping, the shaping, the certificate pin and pairing, and the clean-up when something fails; capture and streaming themselves are only proven by running.
 
 ## Licence and disclaimer
 

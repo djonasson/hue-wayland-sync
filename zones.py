@@ -14,7 +14,7 @@ def channel_points(area):
 def zone_labels(points, width, height, depth=0.10):
     """A height x width array giving, for every pixel within `depth` of the left, top or right screen edge
     (depth is a fraction of the screen HEIGHT on all three sides, so the band is equally deep in pixels all round),
-    the index (into sorted channel ids) of the nearest channel; -1 for pixels that belong to no zone."""
+    the index (into the sorted channel ids) of the nearest channel; -1 for pixels that belong to no zone."""
     ids = sorted(points)
     u = (np.arange(width) + 0.5) / width; v = (np.arange(height) + 0.5) / height
     U, V = np.meshgrid(u, v)
@@ -22,15 +22,16 @@ def zone_labels(points, width, height, depth=0.10):
     edge = (U * aspect < depth) | ((1 - U) * aspect < depth) | (V < depth)
     d = np.stack([((U - points[i][0]) * aspect) ** 2 + (V - points[i][1]) ** 2 for i in ids])
     labels = d.argmin(axis=0)
-    return np.where(edge, labels, -1), ids
+    return np.where(edge, labels, -1)
 
 
 def zone_means(frame, labels, n):
     """frame: height x width x 3, values 0-255. Returns n x 3 means, 0.0-1.0. A zone without pixels is black."""
     flat = labels.ravel(); keep = flat >= 0
-    counts = np.bincount(flat[keep], minlength=n).astype(np.float64)
+    zone = flat[keep]
+    counts = np.bincount(zone, minlength=n).astype(np.float64)
     px = frame.reshape(-1, 3)[keep].astype(np.float64)
-    sums = np.stack([np.bincount(flat[keep], weights=px[:, c], minlength=n) for c in range(3)], axis=1)
+    sums = np.stack([np.bincount(zone, weights=px[:, c], minlength=n) for c in range(3)], axis=1)
     return sums / np.maximum(counts, 1)[:, None] / 255.0
 
 
