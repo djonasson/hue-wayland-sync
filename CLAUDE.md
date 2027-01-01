@@ -1,53 +1,58 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Guidance for Claude Code when working in this repository.
+
+## Rules
+
+- **Commit only when asked**, and never push unless asked. Leave finished work in the working tree and say that it is uncommitted.
+- **No attribution lines** in commit messages or pull requests: no `Co-Authored-By`, no "Generated with" line.
+- **Ask before anything that changes the real light.** `sync.py run`, `walk`, `start` and `toggle` drive the actual strip; `status` only reads. `pair` and `trust` are interactive and can rewrite the credentials file.
+- **Do not add dependencies.** The program uses only what the system already has: Python 3 with numpy and PyGObject, GStreamer with the PipeWire and OpenGL plugins, and OpenSSL 3 (loaded through `ctypes`).
+- **Never copy secrets into the repository, tests or logs.** Everything under `~/.config/hue-wayland-sync/` stays there: `credentials.json` (bridge address, application key, streaming secret, certificate fingerprint), `screencast-token`, `settings.json`.
+- **Say what was not run.** Capture and the real stream have no automated tests. If a change touches them and has not been run against the real screen and bridge, say so.
 
 ## What this is
 
-A small Python program that makes a Philips Hue Play gradient lightstrip behind a monitor follow the left, top and right screen edges, on GNOME/Wayland. Four flat modules in the repository root, no package, no build step, no linter configuration.
+A Philips Hue Play gradient lightstrip behind a monitor follows the left, top and right edges of the screen, on GNOME with Wayland. Four modules in the repository root; no package, no build step.
 
 ## Commands
 
-    python3 -m pytest tests                                   # all tests (well under a second)
-    python3 -m pytest tests/test_core.py::test_message_layout # one test
-    python3 sync.py run          # capture and stream in the foreground, Ctrl-C stops and restores the strip
-    python3 sync.py walk 5       # light the zones one at a time (no screen capture): checks bridge, stream and zone order
-    python3 sync.py status       # service state and what the bridge reports for the area
-    journalctl --user -u hue-wayland-sync.service             # log of the background service
+    python3 -m pytest tests                                    # all tests, under a second, no bridge or display needed
+    python3 -m pytest tests/test_core.py::test_message_layout  # one test
+    python3 sync.py status                                     # service state and what the bridge reports (read-only)
+    journalctl --user -u hue-wayland-sync.service              # log of the background service
 
-`start | stop | toggle` only call `systemctl --user` on `hue-wayland-sync.service` (the installed copy of `contrib/hue-wayland-sync.service`, which runs `sync.py run`). `run`, `walk` and `status` talk to the real bridge and change the real light; `pair` and `trust` are interactive and rewrite the credentials file.
+`start | stop | toggle` call `systemctl --user` on `hue-wayland-sync.service`, the installed copy of `contrib/hue-wayland-sync.service`, which runs `sync.py run`.
 
-Dependencies are deliberately limited to what the system already has: Python 3 with numpy and PyGObject, GStreamer with the PipeWire and OpenGL plugins, and OpenSSL 3 (loaded through `ctypes` as `libssl.so.3`). Do not add packages.
-
-## Architecture
+## Structure
 
 Data flows one way: `capture.py` → `zones.py` → `hue_stream.py`, wired together in `sync.py`.
 
-- **`capture.py`** asks the xdg-desktop-portal ScreenCast interface over D-Bus for the monitor (chain of `CreateSession` → `SelectSources` → `Start`, each answered by a `Response` signal), then runs a GStreamer pipeline on the PipeWire node and calls `on_frame` with a 160x90 RGB numpy array. It needs a running GLib main loop. The pipeline takes DMABuf frames and scales on the GPU on purpose: with ordinary memory frames GNOME stops delivering pictures during full-screen video. Keep that property when touching the pipeline.
-- **`zones.py`** is pure numpy and holds everything testable about colour: `channel_points` turns the bridge's channel positions into screen coordinates, `zone_labels` builds a per-pixel label map (nearest channel, only within `edge_depth` of the left/top/right edge, `-1` elsewhere), `zone_means` averages per zone, `Shaper` does smoothing, saturation and the brightness limit. The zone layout always comes from the bridge, never from hard-coded positions.
-- **`hue_stream.py`** has two halves: `Bridge` (REST over HTTPS to the CLIP v2 API, plus `pair`) and `Stream` (the Hue Entertainment stream: DTLS with a pre-shared key on UDP 2100, through OpenSSL via `ctypes` so the secret never appears on a command line). `message` builds one HueStream v2 packet.
-- **`sync.py`** is the command line. `Session` is the context manager that records the lights' state, starts the entertainment area, opens the stream, and on exit closes it and restores the earlier state. `run` combines three things on one GLib main loop: the capture callbacks, a sender thread, and timers.
+- **`hue_stream.py`** is the bottom of the import graph. `Bridge` makes the REST calls (CLIP v2 over HTTPS), `pair` and `presented` serve first-time setup, `Stream` is the Hue Entertainment stream (DTLS with a pre-shared key on UDP 2100), and `message` builds one packet. It also owns `CONFIG_DIR` and `write_private`, the only way files in the config directory are written.
+- **`zones.py`** is pure numpy: bridge channel positions to screen coordinates, a per-pixel map of which zone each edge pixel belongs to, per-zone averages, and `Shaper` (smoothing, saturation, brightness limit). The zone layout always comes from the bridge, never from fixed positions.
+- **`capture.py`** gets the screen through the xdg-desktop-portal ScreenCast interface and a GStreamer pipeline on the PipeWire node, and calls `on_frame` with a 160x90 RGB array. It needs a running GLib main loop.
+- **`sync.py`** is the command line. `Session` records the lights' state, starts the entertainment area and opens the stream, and on exit closes it, stops the area and restores the state. `run` puts capture callbacks, a sender thread and timers on one GLib main loop.
 
-Things in `sync.py` that are easy to break:
+## Invariants that are easy to break
 
-- The sender thread sends at a fixed rate independent of capture. A still screen delivers no new frames, and the bridge drops a stream that is silent for about ten seconds.
-- Every 3 s `still_ours` asks the bridge whether the area is still active. If a scene button or the Hue app took the strip, `run` sets `Session.taken_over` and quits, and `__exit__` then skips the restore. `__exit__` must not decide this by asking the bridge itself: closing our own stream makes the area inactive at once. `test_own_stop_restores_but_takeover_does_not` guards this.
-- `gi` and `capture` are imported inside `run()`, not at module level, so `import sync` works in the tests without a display or GStreamer. Keep it that way.
+1. **The pin is checked before the key is sent.** The bridge's certificate is issued for its ID, not its address, so it is pinned by SHA-256 fingerprint instead of verified. `_connect` is the only place an unverified connection is opened, and it sends nothing; every caller compares the fingerprint first. Do not add a second way to connect to the bridge.
+2. **Nothing raises out of a GLib callback.** An ordinary exception there is swallowed and the program runs on streaming black; `SystemExit` ends the process without clean-up. Report through `ScreenCapture._fail` or `finish()` instead.
+3. **Every way out of `run` goes through `finish()`**, which queues `loop.quit` so that `Session.__exit__` stops the area and restores the strip. Signal handlers are installed before the session starts for the same reason.
+4. **The restore always runs unless something else took the strip.** `Session.lost()` decides that while running: a take-over is assumed only if our packets were flowing with no recent pause; after a suspend or network loss the earlier state is restored. `__exit__` must not ask the bridge itself, because closing our own stream makes the area inactive at once.
+5. **The sender keeps a steady beat independent of capture.** A still screen delivers no new frames, and the bridge drops a stream that is silent for about ten seconds.
+6. **Capture uses graphics-memory (DMABuf) frames.** With ordinary memory frames GNOME stops delivering pictures during full-screen video. Keep that when touching the pipeline.
+7. **`gi` and `capture` are imported inside `run()`**, so `stop`, `toggle` and the other commands do not load GStreamer.
 
-## Certificate pinning
-
-The bridge's certificate cannot be verified the ordinary way (it is issued for the bridge ID, not the address), so TLS verification is off and the SHA-256 fingerprint stored in the credentials file is checked instead. The invariant: `Bridge._call` checks the pin after connecting and **before** the request with the application key is sent; a missing or different pin raises and nothing is sent. `pair` shows the certificate for the user to confirm first and checks that every pairing request sees the same one. `trust` requires a typed phrase to set or replace a pin. Changes here need care: the previous commit was a fix in exactly this area.
-
-## Files outside the repository
-
-All under `~/.config/hue-wayland-sync/`: `credentials.json` (bridge address, application key, streaming secret, certificate fingerprint; mode 600), `screencast-token` (the portal's remembered permission), `settings.json` (optional overrides of `DEFAULTS` in `sync.py`). These names are in `.gitignore`; never copy their contents into the repository, tests or logs.
+Expected failures are raised as `ConnectionError`, `LookupError`, `PermissionError`, `TimeoutError` or `FileNotFoundError` with a message written for the user, and `main` turns them into a one-line exit. Raise one of those; do not call `sys.exit` deep in the code.
 
 ## Tests
 
-`tests/test_core.py` covers the packet layout, the zone mapping, the shaping and the restore/take-over logic with a fake bridge. Capture and the DTLS stream have no tests and are only proven by running against the real bridge and screen (`walk` for the stream, `run` plus the five-second log line for capture). Say so when a change touches them and has not been run.
+`tests/test_core.py` covers the packet layout, the zone mapping, the shaping, the certificate pin and pairing, and the clean-up paths, all with stand-ins: no test touches the bridge, the screen or the config directory. The tests import `capture`, so PyGObject and the GStreamer typelib must be installed.
 
 ## Conventions
 
-- The code is dense: short functions, several statements per line joined with `;`, and comments that record why something is the way it is (often an observed failure). Match that and keep those comments when editing.
-- User-facing text (README, messages, log lines) is plain British English and says what the user should do next.
-- `docs/2026-12-31-design.md` is the original design and is partly superseded (capture method, restore on stop); the README's "How it works", "Facts" and "Known limits" are current. Update the README when behaviour changes.
+- Compact code: short functions, one-line `if` and `try` bodies, long lines left unwrapped. A `return`, `raise` or quit goes on its own line.
+- Comments and docstrings say why, often naming a failure that was observed. Keep them when editing.
+- Intervals and limits are named constants at the top of the module.
+- User-facing text (README, messages, log lines) is plain British English and says what to do next.
+- The README's "How it works", "Facts" and "Known limits" are current; update them when behaviour changes. `docs/2026-12-31-design.md` is the original design and is partly superseded.
